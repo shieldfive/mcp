@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Tag to publish (e.g. v0.7.1)'
+        description: 'Tag to publish (e.g. v0.8.0)'
         required: true
 
 permissions:
