@@ -23,12 +23,13 @@ import { createHash } from 'node:crypto'
 
 import { encryptNameV6 } from '@shieldfive/crypto/vault'
 
+import { approvalText } from '../approvals.mjs'
 import { formatBytes, quote } from '../format.mjs'
 import { requireApprovedPlan } from '../plans.mjs'
 import { ToolError } from '../roots.mjs'
 import { decryptContent } from '../vault/content.mjs'
 import { newRowBoundId } from '../vault/rowBinding.mjs'
-import { displayName } from '../vault/session.mjs'
+import { displayName, pathNames } from '../vault/session.mjs'
 import {
   encryptForVault,
   MAX_UPLOAD_BYTES,
@@ -237,6 +238,7 @@ export async function vaultUpload(ctx, args) {
     entry: local.entry,
     bytes: local.size,
     destination: folder.id,
+    name,
     path: `${folder.path}/${displayName(name)}`,
   }
   if (!args.confirm) {
@@ -244,7 +246,20 @@ export async function vaultUpload(ctx, args) {
       `Would encrypt ${quote(local.path)} (${formatBytes(local.size)}) on this machine and upload it to ` +
         `${quote(plan.path)}. The local file is NOT removed; after the upload is verified you can offer ` +
         'to move it to the local trash with trash_local. Call again with confirm: true and this plan_token.',
-      { plan, plan_token: ctx.plans.issue(plan) },
+      {
+        plan,
+        plan_token: ctx.plans.issue(
+          plan,
+          approvalText({
+            action: `upload a file (${formatBytes(local.size)}) from this computer to your ShieldFive vault`,
+            paths: [
+              ['From this computer', local.path],
+              ['To your vault', [...pathNames(view, folder.id), name]],
+            ],
+            notes: ['It is encrypted on this computer first. The file on this computer is not removed.'],
+          }),
+        ),
+      },
     )
   }
   requireApprovedPlan(ctx, args.plan_token, plan)

@@ -35,7 +35,8 @@
         "${user_config.local_directories}"
       ],
       "env": {
-        "SHIELDFIVE_GRANT": "${user_config.connection_string}"
+        "SHIELDFIVE_GRANT": "${user_config.connection_string}",
+        "SHIELDFIVE_MCP_APPROVE_IN_CLIENT": "${user_config.approve_in_client}"
       }
     }
   },
@@ -54,6 +55,13 @@
       "multiple": true,
       "required": false,
       "default": []
+    },
+    "approve_in_client": {
+      "type": "boolean",
+      "title": "Approve changes in the app",
+      "description": "Off: ShieldFive changes nothing unless the app can show its approval prompt with the full list of files. On: the app's own tool permission is the only check. It may show ids instead of file names, and a tool set to Always allow makes changes without asking.",
+      "required": false,
+      "default": false
     }
   },
   "tools": [

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- Every tool that changes something now asks the user through MCP elicitation,
+  not only the destructive ones, and a client that cannot show the prompt is
+  refused instead of falling back to the preview-and-token flow. Read-only tools
+  and previews still never ask.
+- Every tool that changes something is now marked `destructiveHint: true`.
+- The approval prompt is a short plain summary: what happens, how many files and
+  bytes, and the path of every item. Control, bidi and other invisible
+  characters in names are written out, long paths keep both ends, and anything
+  not shown is counted.
+
+### Added
+
+- `vault_upload` and `vault_move_in` refuse hidden files and files named like
+  keys or password stores. `--allow-sensitive-uploads` at startup turns this off.
+- `--approve-in-client` (also `SHIELDFIVE_MCP_APPROVE_IN_CLIENT=on`, and a
+  setting in the Claude Desktop extension): off by default. For a client that
+  cannot show the prompt, it relies on that client's own tool permissions. The
+  README lists what that gives up.
+
 ## 0.7.1 - 2026-10-12
 
 0.7.0 was tagged but never published to npm: the release workflow passed

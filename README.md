@@ -118,12 +118,20 @@ In plain terms:
 - **Every change is previewed first.** Mutating tools report a plan, and the
   confirmed call must carry that plan's token and is refused if the items
   changed in between.
-- **You approve destructive changes yourself, where your client can ask.**
-  For the tools marked destructive (`vault_trash`, `vault_move_in`,
-  `move_local`, `trash_local`), a confirmed call first shows you the approved
-  plan through MCP elicitation, in your client's own prompt, and goes ahead only
-  if you accept. Declining changes nothing. A client without elicitation keeps
-  the preview-and-token flow above.
+- **You approve every change yourself.** Before a confirmed call changes
+  anything, in the vault or on disk, your client asks you in its own prompt
+  (MCP elicitation), and the call goes ahead only if you accept. The prompt says
+  what will happen, how many files and bytes, and the full path of each item;
+  hidden and direction-changing characters in names are written out, and
+  anything too long to show is counted. **A client that does not support
+  elicitation can read and preview, but every change is refused**, unless you
+  turn on [approval in the client](#clients-that-cannot-show-the-prompt).
+  Read-only tools and previews never ask.
+- **Hidden and credential files are not uploaded.** `vault_upload` and
+  `vault_move_in` refuse dotfiles, anything in a hidden folder, and files named
+  like keys or password stores (`id_ed25519`, `*.pem`, `credentials.json`, …).
+  The check is by name, below the folder you allowed; it does not look inside
+  files. Start the server with `--allow-sensitive-uploads` to turn it off.
 - **Listing is separate from reading contents.** `vault_list_files`,
   `vault_search_files` and `vault_storage_stats` return names and metadata
   only. `vault_read_file` is the only tool that returns file contents, and
@@ -317,6 +325,37 @@ naming what changed. A token performs one change and expires after ten minutes.
 So a directory that grew, a destination that appeared, or a path that now points
 at a different file stops the call instead of silently widening it.
 
+**And you are asked first.** Your client shows you the change in its own prompt,
+through MCP elicitation, and nothing happens unless you accept. In a client
+without elicitation, changes are refused.
+
+### Clients that cannot show the prompt
+
+The Claude Desktop version we checked (19.39161, December 2026) does not offer
+elicitation to extensions or to servers in its configuration file, so there this
+server can read and preview only. If you want changes there anyway, you can let
+the client's own tool permission stand in for the prompt: turn on **Approve
+changes in the app** in the extension's settings, start the server with
+`--approve-in-client`, or set `SHIELDFIVE_MCP_APPROVE_IN_CLIENT=on`. It is off
+by default, the assistant cannot turn it on through any tool, and a client that
+can show the prompt is still sent it.
+
+What you give up:
+
+- **The summary.** The client shows the tool's name and raw arguments. For vault
+  tools those are ids, not file names; the names, counts and sizes appear only
+  in the assistant's own message, which a hostile file name can influence.
+- **Escaped names.** How a client displays a path with hidden or
+  direction-changing characters is up to the client.
+- **The certainty of being asked.** This server cannot see whether you were. If
+  you set one of its tools to *Always allow*, or run the client in a mode that
+  skips permissions, the assistant can make changes without asking you.
+
+What stays: a change must match its own preview, a plan is used once and
+expires, hidden and credential files are refused, and nothing is deleted. Every
+changing tool is marked destructive, so that clients which use that mark ask.
+Keep those tools on *Needs approval*.
+
 ## Local tools
 
 | Tool | Reads | Writes |
@@ -464,7 +503,7 @@ renames, and a file created in that instant would be replaced.
 
 ## What the tests assert
 
-`npm test` runs 256 tests. The ones worth knowing about:
+`npm test` runs 270 tests. The ones worth knowing about:
 
 - A file whose ciphertext and keys a server swapped with a sibling's is
   refused (post-quantum and AES-GCM v1): the header's file id must be the row's.
@@ -491,12 +530,16 @@ renames, and a file created in that instant would be replaced.
 - Only `src/vault/api.mjs` calls `fetch`, and only to an https ShieldFive
   origin. No local-tool module imports anything from the vault half, and the
   only environment variables read are `SHIELDFIVE_MCP_ROOTS`,
-  `SHIELDFIVE_MCP_CONTENTS`, `SHIELDFIVE_GRANT` and `SHIELDFIVE_API_URL`.
+  `SHIELDFIVE_MCP_CONTENTS`, `SHIELDFIVE_MCP_APPROVE_IN_CLIENT`,
+  `SHIELDFIVE_GRANT` and `SHIELDFIVE_API_URL`.
 - An upload opens the file first (with `O_NOFOLLOW`) and checks the open
   descriptor with `fstat`: a symlink, or a file swapped or rewritten since the
   plan, is refused, so what is encrypted is exactly what was checked.
-- A destructive confirmed call asks the user through elicitation when the
-  client supports it; a decline changes nothing.
+- Every confirmed change asks the user through elicitation. A decline, a prompt
+  that fails and a client that cannot ask all change nothing (unless you turned
+  on `--approve-in-client`), and no name can add lines to the prompt or hide a
+  path in it.
+- Hidden and credential files are refused for upload before they are opened.
 - `--no-contents` leaves the content tools out, and a list-only connection is
   refused them.
 - The browser hand-off is the one inbound socket and the one subprocess in the

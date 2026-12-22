@@ -19,7 +19,8 @@
 // they are. A file whose upload verified but whose trash move failed is
 // reported as such: it is safely in the vault AND still on disk.
 
-import { displayName } from '../vault/session.mjs'
+import { approvalText, count } from '../approvals.mjs'
+import { displayName, pathNames } from '../vault/session.mjs'
 import { formatBytes, quote } from '../format.mjs'
 import { requireApprovedPlan } from '../plans.mjs'
 import { ToolError } from '../roots.mjs'
@@ -135,7 +136,20 @@ export async function vaultMoveIn(ctx, args) {
         })),
         total_bytes: p.totalBytes,
         ...(p.remaining !== null ? { upload_allowance_left_bytes: p.remaining } : {}),
-        plan_token: ctx.plans.issue(p.fingerprint),
+        plan_token: ctx.plans.issue(
+          p.fingerprint,
+          approvalText({
+            action:
+              `move ${count(p.items.length, 'file')} (${formatBytes(p.totalBytes)}) from this computer ` +
+              'into your ShieldFive vault',
+            paths: [['To your vault folder', pathNames(view, p.folder.id)]],
+            items: p.items.map((i) => ({ kind: 'file', files: 1, bytes: i.bytes, path: i.source })),
+            notes: [
+              'Each file is encrypted here, uploaded and checked, and then its original is moved to a ' +
+                'trash folder on this computer. Nothing is deleted.',
+            ],
+          }),
+        ),
       },
     )
   }

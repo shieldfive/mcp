@@ -22,6 +22,7 @@ import { quote } from './format.mjs'
 import { entryId } from './plans.mjs'
 import { resolveEntry, ToolError } from './roots.mjs'
 import { TRASH_DIR_NAME } from './scan.mjs'
+import { refuseSensitiveUpload } from './sensitiveFiles.mjs'
 import {
   batchName,
   discardBatch,
@@ -41,7 +42,10 @@ import {
  */
 export function createLocalFileGateway(ctx) {
   return {
-    /** Resolve inside the roots and describe the file. Never opens it. */
+    /**
+     * Resolve inside the roots and describe the file. Never opens it. Hidden and
+     * credential files are refused unless the user allowed them at startup.
+     */
     async describe(input) {
       // resolveEntry, not resolveExisting: the last component is NOT followed,
       // so a symlink is the thing named rather than whatever it points at.
@@ -54,6 +58,9 @@ export function createLocalFileGateway(ctx) {
             ? 'That path is a symbolic link. Point at the file itself.'
             : 'Only a single file can be uploaded; point at a file, not a folder.',
         )
+      }
+      if (!ctx.allowSensitiveUploads) {
+        refuseSensitiveUpload(entry.root.realPath, entry.realPath, entry.stats.size)
       }
       return {
         path: entry.realPath,

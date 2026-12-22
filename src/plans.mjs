@@ -92,11 +92,15 @@ export function createPlanStore({ now = () => Date.now(), ttlMs = PLAN_TTL_MS, c
   }
 
   return {
-    /** Register what a preview planned; returns the token that approves it. */
-    issue(fingerprint) {
+    /**
+     * Register what a preview planned; returns the token that approves it.
+     * `approval` is the text the user is shown before the plan runs, built
+     * from the same values (see approvals.mjs).
+     */
+    issue(fingerprint, approval) {
       const at = now()
       const token = `plan_${randomUUID().replace(/-/g, '')}`
-      plans.set(token, { body: canonical(fingerprint), issuedAt: at })
+      plans.set(token, { body: canonical(fingerprint), approval, issuedAt: at })
       sweep(at)
       return token
     },
@@ -118,13 +122,14 @@ export function createPlanStore({ now = () => Date.now(), ttlMs = PLAN_TTL_MS, c
     },
 
     /**
-     * The approved body behind a live token, WITHOUT consuming it — for showing
-     * the user what a confirmed call is about to do. Null if unknown or expired.
+     * The approval text behind a live token, WITHOUT consuming it — for showing
+     * the user what a confirmed call is about to do: { approval }, or null if
+     * the token is unknown or expired.
      */
     peek(token) {
       const plan = typeof token === 'string' ? plans.get(token) : undefined
       if (!plan || now() - plan.issuedAt >= ttlMs) return null
-      return plan.body
+      return { approval: plan.approval }
     },
 
     get size() {

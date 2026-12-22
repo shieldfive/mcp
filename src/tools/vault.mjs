@@ -16,12 +16,13 @@ import { randomBytes, randomUUID } from 'node:crypto'
 
 import { encryptNameV6, wrapChainKey } from '@shieldfive/crypto/vault'
 
+import { approvalText, count, describeItem } from '../approvals.mjs'
 import { formatBytes, quote } from '../format.mjs'
 import { boundedInt } from '../limits.mjs'
 import { requireApprovedPlan } from '../plans.mjs'
 import { ToolError } from '../roots.mjs'
 import { classicalKey, contentKey, decryptContent, sha256Hex } from '../vault/content.mjs'
-import { canReadContents, displayName } from '../vault/session.mjs'
+import { canReadContents, displayName, pathNames } from '../vault/session.mjs'
 
 export const VAULT_LIMITS = Object.freeze({
   listLimit: 5_000,
@@ -370,6 +371,18 @@ const identity = ({ kind, item }) => ({
   name: item.raw.name,
 })
 
+/** An item's own path as stored names, for the approval prompt. */
+const itemPath = (view, { kind, item }) =>
+  kind === 'folder' ? pathNames(view, item.id) : [...pathNames(view, item.folderId), item.rawName ?? '[name unavailable]']
+
+/** What moves with an item: itself, or everything under a folder. */
+function contentsOf(view, { kind, item }) {
+  // An unknown size makes the total unknown, never smaller than it is.
+  if (kind === 'file') return { kind, files: 1, bytes: item.size ?? NaN }
+  const files = [...view.files.values()].filter((f) => inFolder(view, f, item.id))
+  return { kind, files: files.length, bytes: files.reduce((n, f) => n + (f.size ?? NaN), 0) }
+}
+
 function validName(name) {
   // A name the model writes must look the same to the owner as it does here:
   // no control, line-separator or bidi characters (displayName would alter it).
@@ -453,7 +466,16 @@ export async function vaultRename(ctx, args) {
   if (!args.confirm) {
     return vaultResult(`Would rename ${it.item.path} to ${quote(newName)}. Call again with confirm: true and this plan_token.`, {
       plan,
-      plan_token: ctx.plans.issue(plan),
+      plan_token: ctx.plans.issue(
+        plan,
+        approvalText({
+          action: `rename a ${it.kind} in your ShieldFive vault`,
+          paths: [
+            ['From', itemPath(view, it)],
+            ['To', [...pathNames(view, parent), newName]],
+          ],
+        }),
+      ),
     })
   }
   requireApprovedPlan(ctx, args.plan_token, plan)
@@ -473,11 +495,21 @@ export async function vaultMove(ctx, args) {
   if (it.kind === 'folder' && (dest.id === it.item.id || dest.path.startsWith(`${it.item.path}/`))) {
     throw new ToolError('invalid_destination', 'A folder cannot be moved into itself.')
   }
-  const plan = { op: 'move', item: identity(it), from: it.item.path, to: dest.path, dest: dest.id }
+  const contents = contentsOf(view, it)
+  const plan = { op: 'move', item: identity(it), contents, from: it.item.path, to: dest.path, dest: dest.id }
   if (!args.confirm) {
     return vaultResult(`Would move ${quote(it.item.path)} into ${quote(dest.path)}. Call again with confirm: true and this plan_token.`, {
       plan,
-      plan_token: ctx.plans.issue(plan),
+      plan_token: ctx.plans.issue(
+        plan,
+        approvalText({
+          action: `move a ${describeItem(contents)}, in your ShieldFive vault`,
+          paths: [
+            ['Item', itemPath(view, it)],
+            ['Into folder', pathNames(view, dest.id)],
+          ],
+        }),
+      ),
     })
   }
   requireApprovedPlan(ctx, args.plan_token, plan)
@@ -497,7 +529,16 @@ export async function vaultCreateFolder(ctx, args) {
   if (parent.inTrash) throw new ToolError('invalid_destination', 'Folders cannot be created in the Bin.')
   const plan = { op: 'create_folder', parent: parent.id, parent_updated: parent.updatedAt, path: `${parent.path}/${name}` }
   if (!args.confirm) {
-    return vaultResult(`Would create ${quote(plan.path)}. Call again with confirm: true and this plan_token.`, { plan, plan_token: ctx.plans.issue(plan) })
+    return vaultResult(`Would create ${quote(plan.path)}. Call again with confirm: true and this plan_token.`, {
+      plan,
+      plan_token: ctx.plans.issue(
+        plan,
+        approvalText({
+          action: 'create a folder in your ShieldFive vault',
+          paths: [['Folder', [...pathNames(view, parent.id), name]]],
+        }),
+      ),
+    })
   }
   requireApprovedPlan(ctx, args.plan_token, plan)
   const parentKey = view.folderKeys.get(parent.id)
@@ -532,13 +573,27 @@ export async function vaultTrash(ctx, args) {
     requireReadableName(it)
     if (it.item.inTrash) throw new ToolError('already_trashed', `${quote(it.item.path)} is already in the Bin.`)
   }
-  const plan = { op: 'trash', items: items.map(identity), paths: items.map((i) => i.item.path) }
-  const bytes = items.reduce((n, i) => n + (i.kind === 'file' ? i.item.size ?? 0 : 0), 0)
+  const contents = items.map((it) => contentsOf(view, it))
+  const plan = { op: 'trash', items: items.map(identity), contents, paths: items.map((i) => i.item.path) }
+  const files = contents.reduce((n, c) => n + c.files, 0)
+  const bytes = contents.reduce((n, c) => n + c.bytes, 0)
   if (!args.confirm) {
     return vaultResult(
-      `Would move ${items.length} item(s) (${formatBytes(bytes)} in files) to this connection’s folder in the Bin. ` +
+      `Would move ${items.length} item(s) (${files} file(s), ${formatBytes(bytes)}) to this connection’s folder in the Bin. ` +
         'Nothing is deleted. Call again with confirm: true and this plan_token.',
-      { plan, plan_token: ctx.plans.issue(plan) },
+      {
+        plan,
+        plan_token: ctx.plans.issue(
+          plan,
+          approvalText({
+            action:
+              `move ${count(items.length, 'item')} (${count(files, 'file')}, ${formatBytes(bytes)}) ` +
+              'to the Bin of your ShieldFive vault',
+            items: items.map((it, i) => ({ ...contents[i], path: itemPath(view, it) })),
+            notes: ['Nothing is deleted. You can restore items from the Bin.'],
+          }),
+        ),
+      },
     )
   }
   requireApprovedPlan(ctx, args.plan_token, plan)

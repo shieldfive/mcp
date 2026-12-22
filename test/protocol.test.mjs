@@ -139,6 +139,38 @@ describe('MCP protocol', () => {
     assert.ok(name.content[0].text.length < 1000, 'an oversized name must not be echoed back whole')
   })
 
+  it('refuses a change without a prompt, unless the user started it with --approve-in-client', async () => {
+    for (const [args, env, allowed] of [
+      [[], {}, false],
+      // What an extension setting left untouched can arrive as.
+      [[], { SHIELDFIVE_MCP_APPROVE_IN_CLIENT: 'false' }, false],
+      [[], { SHIELDFIVE_MCP_APPROVE_IN_CLIENT: '${user_config.approve_in_client}' }, false],
+      [[], { SHIELDFIVE_MCP_APPROVE_IN_CLIENT: 'true' }, true],
+      [['--approve-in-client'], {}, true],
+    ]) {
+      const t = await makeTree({ 'a.txt': 'x' })
+      const c = new Client({ name: 'no-prompts', version: '1.0.0' })
+      try {
+        await c.connect(new StdioClientTransport({
+          command: process.execPath,
+          args: [ENTRY, ...args, t.base],
+          env: { ...process.env, SHIELDFIVE_GRANT: 'none', ...env },
+          stderr: 'pipe',
+        }))
+        const call = { path: t.path('new') }
+        const plan = JSON.parse((await c.callTool({ name: 'create_local_folder', arguments: call })).content[1].text)
+        const res = await c.callTool({
+          name: 'create_local_folder',
+          arguments: { ...call, confirm: true, plan_token: plan.plan_token },
+        })
+        assert.match(res.content[0].text, allowed ? /^Created/ : /approval_unavailable/, JSON.stringify({ args, env }))
+      } finally {
+        await c.close().catch(() => {})
+        await t.cleanup()
+      }
+    }
+  })
+
   it('carries instructions telling the model not to claim a backup', async () => {
     const instructions = client.getInstructions()
     assert.match(instructions, /cannot see the ShieldFive vault/i)

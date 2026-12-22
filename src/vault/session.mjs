@@ -30,6 +30,21 @@ export function displayName(name) {
   return clean.length > 255 ? `${clean.slice(0, 255)}…` : clean
 }
 
+/**
+ * The names from the top of the connection down to a folder, as stored: for an
+ * approval prompt, which escapes them itself (approvals.mjs) instead of
+ * replacing the characters displayName() replaces.
+ */
+export function pathNames(view, folderId) {
+  const names = []
+  let cur = folderId ? view.folders.get(folderId) : null
+  for (let depth = 0; cur && depth < 256; depth++) {
+    names.unshift(cur.rawName ?? '[name unavailable]')
+    cur = cur.parentId ? view.folders.get(cur.parentId) : null
+  }
+  return names
+}
+
 export const TRASH_LABEL = 'ShieldFive Bin (this connection)'
 
 export function createVaultSession({ credential, api, names }) {
