@@ -52,6 +52,7 @@ async function connect({ elicit = () => ({ action: 'accept', content: {} }), ...
     plans: createPlanStore(),
     vault: await createVaultContext({}, { credential, api, names }),
     ...(opts.contents === false ? { contents: false } : {}),
+    ...(opts.approveInClient ? { approveInClient: true } : {}),
   }
   ctx.localFiles = ctx.roots.length ? createLocalFileGateway(ctx) : null
   const server = createServer(ctx)
@@ -665,6 +666,29 @@ describe('elicitation', () => {
     }
     assert.ok(!vault.state.requests.some((q) => q.method !== 'GET'))
     assert.ok((await call('vault_list_files')).data.files.length > 0, 'reading needs no approval')
+  })
+
+  it('--approve-in-client only stands in for a prompt the client cannot show', async () => {
+    await connect({ elicit: false, approveInClient: true })
+    const args = { item_ids: [vault.ids.taxPdf] }
+    assert.match((await call('vault_trash', { ...args, confirm: true })).error, /plan_token_required/)
+    const done = await confirmed('vault_trash', args)
+    assert.equal(done.error, null, done.error)
+    // A client that can ask is still asked, and its answer counts.
+    for (const elicit of [() => ({ action: 'decline' }), () => { throw new Error('no window') }]) {
+      await connect({ elicit, approveInClient: true })
+      const r = await confirmed('vault_trash', { item_ids: [vault.ids.taxPdf] })
+      assert.match(r.error ?? '', /declined_by_user|confirmation_failed/)
+      assert.ok(!vault.state.requests.some((q) => q.method !== 'GET'))
+    }
+  })
+
+  it('marks every changing tool destructive, so a client that goes by that asks', async () => {
+    await connect({ scopes: ['read', 'organize', 'write'], tree: { 'a.txt': 'a' } })
+    const { tools } = await client.listTools()
+    for (const t of tools.filter((t) => t.name !== 'vault_connect')) {
+      assert.equal(t.annotations.destructiveHint === true, t.annotations.readOnlyHint !== true, t.name)
+    }
   })
 
   it('does not ask for reads or previews', async () => {

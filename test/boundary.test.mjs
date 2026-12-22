@@ -163,8 +163,8 @@ describe('the only credential is an agent grant', () => {
     // HOME / USERPROFILE / APPDATA / XDG_CONFIG_HOME and SHIELDFIVE_MCP_CONFIG_DIR
     // only locate the no-keychain connection file (vault/credential.mjs).
     assert.deepEqual([...seen].sort(), [
-      'APPDATA', 'HOME', 'SHIELDFIVE_API_URL', 'SHIELDFIVE_GRANT', 'SHIELDFIVE_MCP_CONFIG_DIR',
-      'SHIELDFIVE_MCP_CONTENTS', 'SHIELDFIVE_MCP_ROOTS', 'USERPROFILE', 'XDG_CONFIG_HOME',
+      'APPDATA', 'HOME', 'SHIELDFIVE_API_URL', 'SHIELDFIVE_GRANT', 'SHIELDFIVE_MCP_APPROVE_IN_CLIENT',
+      'SHIELDFIVE_MCP_CONFIG_DIR', 'SHIELDFIVE_MCP_CONTENTS', 'SHIELDFIVE_MCP_ROOTS', 'USERPROFILE', 'XDG_CONFIG_HOME',
     ])
   })
 

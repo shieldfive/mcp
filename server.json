@@ -29,6 +29,12 @@
           "description": "Local directories the local tools may use, separated by the platform path separator. Optional.",
           "isRequired": false,
           "isSecret": false
+        },
+        {
+          "name": "SHIELDFIVE_MCP_APPROVE_IN_CLIENT",
+          "description": "Set to 'on' to accept changes from an app that cannot show ShieldFive's approval prompt, relying on that app's own tool permissions. Default off: such changes are refused.",
+          "isRequired": false,
+          "isSecret": false
         }
       ]
     }

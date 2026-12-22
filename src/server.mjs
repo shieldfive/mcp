@@ -102,6 +102,9 @@ const scanArgs = {
     .describe('Maximum rows to return, at most 10,000.'),
 }
 
+// Every tool that can change something is marked destructiveHint: true, also the
+// ones that only add or rename. A client that decides by the annotations when
+// to ask its user must ask for all of them.
 const TOOLS = [
   {
     name: 'list_local',
@@ -213,7 +216,7 @@ const TOOLS = [
     },
     annotations: {
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: false,
     },
@@ -232,7 +235,7 @@ const TOOLS = [
     },
     annotations: {
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: true,
       openWorldHint: false,
     },
@@ -357,7 +360,7 @@ export const VAULT_TOOLS = [
       'Rename a file or folder. Needs the "organize" permission. Without confirm: true only reports the ' +
       'plan. The owner can undo it from ShieldFive.',
     inputSchema: { item_id: idArg, new_name: z.string().max(255), ...confirmArgs },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     handler: vaultRename,
   },
   {
@@ -367,7 +370,7 @@ export const VAULT_TOOLS = [
       'Move a file or folder into another folder this connection covers. Needs "organize". Without ' +
       'confirm: true only reports the plan. The owner can undo it.',
     inputSchema: { item_id: idArg, destination_folder_id: idArg, ...confirmArgs },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     handler: vaultMove,
   },
   {
@@ -375,7 +378,7 @@ export const VAULT_TOOLS = [
     title: 'Create a vault folder',
     description: 'Create a folder inside one this connection covers. Needs "organize". Without confirm: true only reports the plan.',
     inputSchema: { parent_folder_id: idArg, name: z.string().max(255), ...confirmArgs },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     handler: vaultCreateFolder,
   },
   {
@@ -408,7 +411,7 @@ export const VAULT_TOOLS = [
       content_type: z.string().max(127).optional(),
       ...confirmArgs,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     handler: vaultUpload,
   },
   {
@@ -472,6 +475,11 @@ const CONTENTS_OFF =
  * UI, through MCP elicitation, and the call goes ahead only if they accept.
  * Everything else is a refusal: a decline, a prompt that fails, and a client
  * that cannot ask at all.
+ *
+ * The one exception is the user's own: a server started with
+ * --approve-in-client accepts, from a client that cannot show this prompt, that
+ * client's own approval of the tool call. This server cannot see whether the
+ * client asked. A client that can show the prompt is always sent it.
  */
 async function confirmWithUser(ctx, args, signal) {
   const plan = ctx.plans?.peek?.(args.plan_token)
@@ -490,12 +498,15 @@ async function confirmWithUser(ctx, args, signal) {
     )
   }
   if (answer === undefined) {
+    if (ctx.approveInClient === true) return
     throw new ToolError(
       'approval_unavailable',
       'Refused: this app cannot show the user an approval prompt (it does not support MCP ' +
         'elicitation), and this server changes nothing without one. Nothing was changed. The ' +
-        'read-only tools and previews still work; tell the user to make this change themselves, ' +
-        'or to use an app that supports elicitation.',
+        'read-only tools and previews still work. Tell the user they can make this change ' +
+        'themselves, use an app that supports elicitation, or read about --approve-in-client ' +
+        '(“Approve changes in the app” in the Claude Desktop extension settings) in the README. ' +
+        'Do not change that setting for them.',
     )
   }
   if (answer !== 'accept') {
@@ -672,10 +683,15 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // Hidden and credential files are refused for upload unless the user says
     // otherwise here. Not a tool argument: the assistant must not decide it.
     allowSensitiveUploads: argv.includes(ALLOW_SENSITIVE_FLAG),
+    approveInClient:
+      argv.includes('--approve-in-client') || /^(on|1|true|yes)$/i.test(env.SHIELDFIVE_MCP_APPROVE_IN_CLIENT ?? ''),
     apiBaseUrl: env.SHIELDFIVE_API_URL || DEFAULT_API_URL,
     envGrant: Boolean(env.SHIELDFIVE_GRANT?.trim()),
     makeVault: (credential) => createVaultContext(env, { credential }),
     storeConnection: (raw) => storeConnection(raw, { env }),
+  }
+  if (ctx.approveInClient) {
+    log('--approve-in-client is on: an app that cannot show ShieldFive’s prompt decides itself when to ask.')
   }
   ctx.localFiles = roots.length ? createLocalFileGateway(ctx) : null
   const server = createServer(ctx)
