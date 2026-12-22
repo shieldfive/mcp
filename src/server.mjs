@@ -25,6 +25,7 @@ import { z } from 'zod'
 import { toolFailure } from './format.mjs'
 import { LIMITS } from './limits.mjs'
 import { createPlanStore } from './plans.mjs'
+import { ALLOW_SENSITIVE_FLAG } from './sensitiveFiles.mjs'
 import { NO_ROOTS_MESSAGE, resolveRoots, rootCandidatesFrom, ToolError } from './roots.mjs'
 import {
   findDuplicates,
@@ -398,7 +399,7 @@ export const VAULT_TOOLS = [
       'files to anyone. Encryption happens here; ShieldFive only ever receives ciphertext. The upload is ' +
       'then READ BACK and compared byte for byte, and only then may you offer to move the local original ' +
       'to the local trash with trash_local (which asks for its own confirmation). To free space in one ' +
-      'step, prefer vault_move_in. Needs "write". ' +
+      'step, prefer vault_move_in. Hidden and credential files are refused. Needs "write". ' +
       'Without confirm: true only reports the plan; show it to the user before confirming.',
     inputSchema: {
       path: z.string().min(1).max(LIMITS.pathChars).describe('The local file to upload.'),
@@ -418,7 +419,7 @@ export const VAULT_TOOLS = [
       'Each file is encrypted here, uploaded, READ BACK and compared byte for byte, and only after that ' +
       'is its original moved to this server’s local trash (with a manifest naming the vault copy). ' +
       'Nothing is deleted; space is freed when the user empties that trash. The first failure stops the ' +
-      'batch and leaves that file and the rest untouched. Needs "write". Without confirm: true only ' +
+      'batch and leaves that file and the rest untouched. Hidden and credential files are refused. Needs "write". Without confirm: true only ' +
       'reports the plan; show it to the user before confirming.',
     inputSchema: {
       paths: z
@@ -463,30 +464,24 @@ const CONTENTS_OFF =
   'so it lists names and metadata only. The user can change that in their MCP client configuration.'
 
 /**
- * Ask the human, not the model, before a destructive change.
+ * Ask the human, not the model, before any change.
  *
  * plan_token binds a confirmed call to its preview, but the same model turn can
  * produce both — a name crafted to steer the model could drive a trash or a
- * move-in all on its own. When the client supports MCP elicitation, the
- * approved plan is shown to the user in the client's own UI and the call goes
- * ahead only if they accept. Clients without elicitation keep the previous
- * behaviour (confirm: true plus a valid plan_token). A client that advertises
- * elicitation but fails to answer is treated as a refusal.
+ * move-in all on its own. So the plan is shown to the user in the client's own
+ * UI, through MCP elicitation, and the call goes ahead only if they accept.
+ * Everything else is a refusal: a decline, a prompt that fails, and a client
+ * that cannot ask at all.
  */
-async function confirmWithUser(tool, ctx, args, signal) {
-  if (!ctx.elicit) return
+async function confirmWithUser(ctx, args, signal) {
   const plan = ctx.plans?.peek?.(args.plan_token)
   // No live plan: the handler refuses the call anyway, and asking the user to
   // approve something that will not run would only train them to click yes.
   if (!plan) return
-  const shown = plan.length > 2000 ? `${plan.slice(0, 2000)}… (truncated)` : plan
   let answer
   try {
-    answer = await ctx.elicit(
-      `${tool.title ?? tool.name}: an assistant asked to perform this change. ` +
-        `Nothing has been changed yet. Approve it?\n\n${shown}`,
-      signal,
-    )
+    if (!plan.approval) throw new Error('This plan has no approval text.')
+    answer = await ctx.elicit?.(plan.approval, signal)
   } catch (err) {
     if (signal?.aborted) throw err
     throw new ToolError(
@@ -494,7 +489,15 @@ async function confirmWithUser(tool, ctx, args, signal) {
       'The confirmation prompt could not be shown or was not answered, so nothing was changed.',
     )
   }
-  if (answer === undefined) return
+  if (answer === undefined) {
+    throw new ToolError(
+      'approval_unavailable',
+      'Refused: this app cannot show the user an approval prompt (it does not support MCP ' +
+        'elicitation), and this server changes nothing without one. Nothing was changed. The ' +
+        'read-only tools and previews still work; tell the user to make this change themselves, ' +
+        'or to use an app that supports elicitation.',
+    )
+  }
   if (answer !== 'accept') {
     throw new ToolError(
       'declined_by_user',
@@ -532,9 +535,7 @@ export async function runTool(tool, ctx, args, extra, write = log) {
         : undefined
     if (tool.requiresVault && !ctx.vault) throw new ToolError('not_connected', NOT_CONNECTED)
     if (tool.readsContents && ctx.contents === false) throw new ToolError('contents_disabled', CONTENTS_OFF)
-    if (tool.annotations?.destructiveHint && args?.confirm === true) {
-      await confirmWithUser(tool, ctx, args, signal)
-    }
+    if (mutates && args?.confirm) await confirmWithUser(ctx, args, signal)
     const result = await tool.handler({ ...ctx, root: ctx, signal, progress }, args ?? {})
     if (mutates && signal?.aborted) {
       write(
@@ -577,7 +578,8 @@ const VAULT_INSTRUCTIONS =
 const CONFIRM_INSTRUCTIONS =
   'Mutating tools do nothing until called with confirm: true — show the user ' +
   'the plan first, then pass back the plan_token that preview returned. A ' +
-  'confirmed call without it, or after the items have changed, is refused.'
+  'confirmed call without it, or after the items have changed, is refused. ' +
+  'The user is then asked to approve each change in this app’s own prompt.'
 
 export function createServer(ctx) {
   const local = ctx.roots?.length > 0 || !ctx.vault
@@ -589,7 +591,7 @@ export function createServer(ctx) {
   )
   ctx.clientName ??= () => server.server.getClientVersion()?.name
   // Elicitation, when the client offers form mode: returns 'accept', 'decline'
-  // or 'cancel', or undefined when the client cannot ask (old behaviour).
+  // or 'cancel', or undefined when the client cannot ask, which is a refusal.
   ctx.elicit ??= async (message, signal) => {
     const caps = server.server.getClientCapabilities()?.elicitation
     if (!caps || (Object.keys(caps).length && !caps.form)) return undefined
@@ -667,6 +669,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // --no-contents / SHIELDFIVE_MCP_CONTENTS=off: list and search only; the
     // tools that decrypt file contents are not registered at all.
     contents: !(argv.includes('--no-contents') || /^(off|0|false|no)$/i.test(env.SHIELDFIVE_MCP_CONTENTS ?? '')),
+    // Hidden and credential files are refused for upload unless the user says
+    // otherwise here. Not a tool argument: the assistant must not decide it.
+    allowSensitiveUploads: argv.includes(ALLOW_SENSITIVE_FLAG),
     apiBaseUrl: env.SHIELDFIVE_API_URL || DEFAULT_API_URL,
     envGrant: Boolean(env.SHIELDFIVE_GRANT?.trim()),
     makeVault: (credential) => createVaultContext(env, { credential }),

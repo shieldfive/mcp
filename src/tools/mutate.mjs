@@ -35,6 +35,7 @@
 import { lstat, mkdir, readdir } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 
+import { approvalText, count, describeItem } from '../approvals.mjs'
 import { formatBytes, quote, toolResult } from '../format.mjs'
 import {
   describeSpecial,
@@ -106,6 +107,7 @@ async function measure(path) {
 
   let files = 0
   let bytes = 0
+  let unreadable = 0
   const symlinks = []
   const special = []
   const queue = [path]
@@ -115,6 +117,7 @@ async function measure(path) {
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch {
+      unreadable++
       continue
     }
     for (const e of entries) {
@@ -131,16 +134,14 @@ async function measure(path) {
           files++
           bytes += s.size
         } catch {
-          // Undercounts silently, as does the readdir catch above, which skips
-          // a whole subtree. These figures go into the move and trash previews
-          // the user approves, so a permission-denied subtree makes a move look
-          // smaller than it is. It never makes one look safer: nothing is
-          // deleted either way.
+          // Counted, like the directories the readdir catch above skips, so
+          // the approval prompt can say the figures are a lower bound.
+          unreadable++
         }
       }
     }
   }
-  return { files, bytes, kind: 'directory', symlinks, special }
+  return { files, bytes, kind: 'directory', symlinks, special, unreadable }
 }
 
 /**
@@ -313,7 +314,19 @@ export async function moveLocal(ctx, args) {
   }
 
   if (!args.confirm) {
-    const plan_token = ctx.plans.issue(fingerprint)
+    const plan_token = ctx.plans.issue(
+      fingerprint,
+      approvalText({
+        action: `move a ${describeItem(size)}, on this computer`,
+        paths: [
+          ['From', source.realPath],
+          ['To', finalPath],
+        ],
+        notes: collision
+          ? [`This REPLACES what is already there (${describeItem(displaced)}), which is moved to the trash, not deleted.`]
+          : [],
+      }),
+    )
     return toolResult(
       `Planned (nothing changed): move ${size.kind} ${quote(source.realPath)} → ${quote(finalPath)} ` +
         `(${formatBytes(size.bytes)})` +
@@ -487,7 +500,16 @@ export async function renameLocal(ctx, args) {
   const plan = { action: 'rename', from: source.realPath, to: finalPath, kind: kindOf(source.stats) }
   const fingerprint = { ...plan, from_entry: entryId(source.stats) }
   if (!args.confirm) {
-    const plan_token = ctx.plans.issue(fingerprint)
+    const plan_token = ctx.plans.issue(
+      fingerprint,
+      approvalText({
+        action: `rename a ${plan.kind === 'directory' ? 'folder' : plan.kind}, on this computer`,
+        paths: [
+          ['From', source.realPath],
+          ['To', finalPath],
+        ],
+      }),
+    )
     return toolResult(
       `Planned (nothing changed): rename ${quote(basename(source.realPath))} → ${quote(newName)} ` +
         `in ${quote(dirname(source.realPath))}. Call again with confirm: true and this plan_token.`,
@@ -525,7 +547,13 @@ export async function createLocalFolder(ctx, args) {
 
   const plan = { action: 'create_folder', path: dest.realPath }
   if (!args.confirm) {
-    const plan_token = ctx.plans.issue(plan)
+    const plan_token = ctx.plans.issue(
+      plan,
+      approvalText({
+        action: 'create a folder, and any missing folders above it, on this computer',
+        paths: [['Folder', dest.realPath]],
+      }),
+    )
     return toolResult(
       `Planned (nothing changed): create directory ${quote(dest.realPath)}. ` +
         'Call again with confirm: true and this plan_token.',
@@ -642,7 +670,16 @@ export async function trashLocal(ctx, args) {
   }
 
   if (!args.confirm) {
-    const plan_token = ctx.plans.issue(fingerprint)
+    const plan_token = ctx.plans.issue(
+      fingerprint,
+      approvalText({
+        action:
+          `move ${count(items.length, 'item')} (${count(totalFiles, 'file')}, ${formatBytes(totalBytes)}) ` +
+          'to a trash folder on this computer',
+        items: planned.map((p) => ({ ...p.size, path: p.entry.realPath })),
+        notes: ['Nothing is deleted. The files stay in that trash folder until you empty it.'],
+      }),
+    )
     return toolResult(
       `Planned (nothing changed): move ${items.length} item(s), ${totalFiles} file(s), ` +
         `${formatBytes(totalBytes)} into a new batch in ${places.join(', ')}. Nothing is ` +

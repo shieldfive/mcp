@@ -118,12 +118,19 @@ In plain terms:
 - **Every change is previewed first.** Mutating tools report a plan, and the
   confirmed call must carry that plan's token and is refused if the items
   changed in between.
-- **You approve destructive changes yourself, where your client can ask.**
-  For the tools marked destructive (`vault_trash`, `vault_move_in`,
-  `move_local`, `trash_local`), a confirmed call first shows you the approved
-  plan through MCP elicitation, in your client's own prompt, and goes ahead only
-  if you accept. Declining changes nothing. A client without elicitation keeps
-  the preview-and-token flow above.
+- **You approve every change yourself.** Before a confirmed call changes
+  anything, in the vault or on disk, your client asks you in its own prompt
+  (MCP elicitation), and the call goes ahead only if you accept. The prompt says
+  what will happen, how many files and bytes, and the full path of each item;
+  hidden and direction-changing characters in names are written out, and
+  anything too long to show is counted. **A client that does not support
+  elicitation can read and preview, but every change is refused.** Read-only
+  tools and previews never ask.
+- **Hidden and credential files are not uploaded.** `vault_upload` and
+  `vault_move_in` refuse dotfiles, anything in a hidden folder, and files named
+  like keys or password stores (`id_ed25519`, `*.pem`, `credentials.json`, …).
+  The check is by name, below the folder you allowed; it does not look inside
+  files. Start the server with `--allow-sensitive-uploads` to turn it off.
 - **Listing is separate from reading contents.** `vault_list_files`,
   `vault_search_files` and `vault_storage_stats` return names and metadata
   only. `vault_read_file` is the only tool that returns file contents, and
@@ -317,6 +324,10 @@ naming what changed. A token performs one change and expires after ten minutes.
 So a directory that grew, a destination that appeared, or a path that now points
 at a different file stops the call instead of silently widening it.
 
+**And you are asked first.** Your client shows you the change in its own prompt,
+through MCP elicitation, and nothing happens unless you accept. In a client
+without elicitation, changes are refused.
+
 ## Local tools
 
 | Tool | Reads | Writes |
@@ -464,7 +475,7 @@ renames, and a file created in that instant would be replaced.
 
 ## What the tests assert
 
-`npm test` runs 256 tests. The ones worth knowing about:
+`npm test` runs 267 tests. The ones worth knowing about:
 
 - A file whose ciphertext and keys a server swapped with a sibling's is
   refused (post-quantum and AES-GCM v1): the header's file id must be the row's.
@@ -495,8 +506,10 @@ renames, and a file created in that instant would be replaced.
 - An upload opens the file first (with `O_NOFOLLOW`) and checks the open
   descriptor with `fstat`: a symlink, or a file swapped or rewritten since the
   plan, is refused, so what is encrypted is exactly what was checked.
-- A destructive confirmed call asks the user through elicitation when the
-  client supports it; a decline changes nothing.
+- Every confirmed change asks the user through elicitation. A decline, a prompt
+  that fails and a client that cannot ask all change nothing, and no name can
+  add lines to the prompt or hide a path in it.
+- Hidden and credential files are refused for upload before they are opened.
 - `--no-contents` leaves the content tools out, and a list-only connection is
   refused them.
 - The browser hand-off is the one inbound socket and the one subprocess in the

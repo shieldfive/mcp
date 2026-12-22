@@ -16,6 +16,7 @@ import { webcrypto } from 'node:crypto'
 import { after, describe, it } from 'node:test'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { parseHeader } from '@shieldfive/crypto'
 import { deriveNameKey } from '@shieldfive/crypto/vault'
@@ -47,7 +48,8 @@ async function connect(vault, tree = null) {
   ctx.localFiles = ctx.roots.length ? createLocalFileGateway(ctx) : null
   const server = createServer(ctx)
   const [a, b] = InMemoryTransport.createLinkedPair()
-  const client = new Client({ name: 'test', version: '1.0.0' })
+  const client = new Client({ name: 'test', version: '1.0.0' }, { capabilities: { elicitation: { form: {} } } })
+  client.setRequestHandler(ElicitRequestSchema, () => ({ action: 'accept', content: {} }))
   await Promise.all([server.connect(a), client.connect(b)])
   return async (name, args = {}) => {
     const res = await client.callTool({ name, arguments: args })

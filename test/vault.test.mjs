@@ -36,7 +36,10 @@ let vault
 let client
 
 let tree
-async function connect(opts = {}) {
+// Changes need the user's approval, so the client here accepts every prompt
+// unless a test answers itself, or passes elicit: false for a client that
+// cannot ask.
+async function connect({ elicit = () => ({ action: 'accept', content: {} }), ...opts } = {}) {
   vault = await buildVault(opts)
   // Local roots, for the upload tool: a real directory this server may read.
   tree = opts.tree ? await makeTree(opts.tree) : null
@@ -55,9 +58,9 @@ async function connect(opts = {}) {
   const [a, b] = InMemoryTransport.createLinkedPair()
   client = new Client(
     { name: 'test', version: '1.0.0' },
-    opts.elicit ? { capabilities: { elicitation: { form: {} } } } : undefined,
+    elicit ? { capabilities: { elicitation: { form: {} } } } : undefined,
   )
-  if (opts.elicit) client.setRequestHandler(ElicitRequestSchema, (req) => opts.elicit(req.params))
+  if (elicit) client.setRequestHandler(ElicitRequestSchema, (req) => elicit(req.params))
   await Promise.all([server.connect(a), client.connect(b)])
 }
 
@@ -602,7 +605,7 @@ describe('vault_move_in', () => {
   })
 })
 
-describe('elicitation for destructive tools', () => {
+describe('elicitation', () => {
   it('asks the user, and a decline changes nothing', async () => {
     const asked = []
     await connect({ elicit: (p) => (asked.push(p), { action: 'decline' }) })
@@ -619,15 +622,100 @@ describe('elicitation for destructive tools', () => {
     assert.equal(r.error, null, r.error)
   })
 
-  it('does not ask for a non-destructive change, or a client without elicitation', async () => {
+  it('asks before every change, not only the destructive ones', async () => {
+    const asked = []
+    await connect({ scopes: ['read', 'organize', 'write'], tree: { 'a.txt': 'a' }, elicit: (p) => (asked.push(p.message), { action: 'decline' }) })
+    const calls = {
+      vault_rename: { item_id: vault.ids.taxPdf, new_name: 'renamed.pdf' },
+      vault_move: { item_id: vault.ids.taxPdf, destination_folder_id: vault.ids.photos },
+      vault_create_folder: { parent_folder_id: vault.ids.photos, name: 'New' },
+      vault_trash: { item_ids: [vault.ids.taxPdf] },
+      vault_upload: { path: tree.path('a.txt'), destination_folder_id: vault.ids.photos },
+      vault_move_in: { paths: [tree.path('a.txt')], destination_folder_id: vault.ids.photos },
+      move_local: { source: tree.path('a.txt'), destination: tree.path('b.txt') },
+      rename_local: { path: tree.path('a.txt'), new_name: 'b.txt' },
+      create_local_folder: { path: tree.path('new') },
+      trash_local: { paths: [tree.path('a.txt')] },
+    }
+    // A tool that can change something and is missing from this list fails here.
+    const { tools } = await client.listTools()
+    const changing = tools.filter((t) => t.annotations.readOnlyHint === false && t.name !== 'vault_connect')
+    assert.deepEqual(changing.map((t) => t.name).sort(), Object.keys(calls).sort())
+    for (const [name, args] of Object.entries(calls)) {
+      asked.length = 0
+      const r = await confirmed(name, args)
+      assert.match(r.error ?? '', /declined_by_user/, name)
+      assert.equal(asked.length, 1, name)
+      assert.match(asked[0], /^An assistant asks to /, name)
+      assert.doesNotMatch(asked[0], /[{}]/, `${name} must show words, not JSON`)
+    }
+    assert.ok(!vault.state.requests.some((q) => q.method !== 'GET'))
+    assert.deepEqual(await (await import('node:fs/promises')).readdir(tree.path('.')), ['a.txt'])
+  })
+
+  it('refuses every change when the client cannot ask', async () => {
+    await connect({ tree: { 'a.txt': 'a' }, elicit: false })
+    for (const [name, args] of [
+      ['vault_trash', { item_ids: [vault.ids.taxPdf] }],
+      ['vault_rename', { item_id: vault.ids.taxPdf, new_name: 'renamed.pdf' }],
+      ['rename_local', { path: tree.path('a.txt'), new_name: 'b.txt' }],
+    ]) {
+      const r = await confirmed(name, args)
+      assert.match(r.error ?? '', /approval_unavailable/, name)
+    }
+    assert.ok(!vault.state.requests.some((q) => q.method !== 'GET'))
+    assert.ok((await call('vault_list_files')).data.files.length > 0, 'reading needs no approval')
+  })
+
+  it('does not ask for reads or previews', async () => {
     let asked = 0
-    await connect({ elicit: () => (asked++, { action: 'decline' }) })
-    const mv = await confirmed('vault_move', { item_id: vault.ids.taxPdf, destination_folder_id: vault.ids.photos })
-    assert.equal(mv.error, null, mv.error)
+    await connect({ elicit: () => (asked++, { action: 'accept', content: {} }) })
+    await call('vault_list_files')
+    await call('vault_read_file', { file_id: vault.ids.notes })
+    await call('vault_trash', { item_ids: [vault.ids.taxPdf] })
     assert.equal(asked, 0)
-    await connect()
-    const r = await confirmed('vault_trash', { item_ids: [vault.ids.taxPdf] })
-    assert.equal(r.error, null, r.error)
+  })
+
+  it('names the item and what is inside a folder', async () => {
+    const asked = []
+    await connect({ elicit: (p) => (asked.push(p.message), { action: 'decline' }) })
+    await confirmed('vault_trash', { item_ids: [vault.ids.photos] })
+    assert.match(asked[0], /move 1 item \(\d+ files?, [^)]+\) to the Bin/)
+    assert.match(asked[0], /Item 1: folder, \d+ files?, .*: "\/Documents\/Photos"/)
+  })
+})
+
+describe('hidden and credential files', () => {
+  it('are refused for upload before anything is read', async () => {
+    await connect({
+      scopes: ['read', 'organize', 'write'],
+      tree: { '.env': 'K=v', '.ssh/config': 'x', 'id_ed25519': 'x', 'server.PEM': 'x', 'tls.key': 'x', 'ok.txt': 'fine' },
+    })
+    for (const p of ['.env', '.ssh/config', 'id_ed25519', 'server.PEM', 'tls.key']) {
+      const up = await call('vault_upload', { path: tree.path(p), destination_folder_id: vault.ids.photos })
+      assert.match(up.error ?? '', /sensitive_file/, p)
+      const mv = await call('vault_move_in', {
+        paths: [tree.path('ok.txt'), tree.path(p)],
+        destination_folder_id: vault.ids.photos,
+      })
+      assert.match(mv.error ?? '', /sensitive_file/, p)
+    }
+    const ok = await call('vault_upload', { path: tree.path('ok.txt'), destination_folder_id: vault.ids.photos })
+    assert.equal(ok.error, null, ok.error)
+  })
+
+  it('a large .key file is a Keynote document, a hidden root was the user’s choice, and startup can allow all', async () => {
+    const t = await makeTree({ '.notes/talk.key': 'x'.repeat(70_000), '.notes/a.pem': 'x' })
+    try {
+      const { roots } = await resolveRoots([t.path('.notes')])
+      const gateway = createLocalFileGateway({ roots, now: () => Date.now() })
+      assert.equal((await gateway.describe(t.path('.notes/talk.key'))).name, 'talk.key')
+      await assert.rejects(gateway.describe(t.path('.notes/a.pem')), { code: 'sensitive_file' })
+      const allowed = createLocalFileGateway({ roots, now: () => Date.now(), allowSensitiveUploads: true })
+      assert.equal((await allowed.describe(t.path('.notes/a.pem'))).name, 'a.pem')
+    } finally {
+      await t.cleanup()
+    }
   })
 })
 
