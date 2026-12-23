@@ -14,7 +14,7 @@
 
 import { randomBytes, randomUUID } from 'node:crypto'
 
-import { encryptNameV6, wrapChainKey } from '@shieldfive/crypto/vault'
+import { encryptNameV6, wrapChainKey, wrapFolderKey } from '@shieldfive/crypto/vault'
 
 import { approvalText, count, describeItem } from '../approvals.mjs'
 import { formatBytes, quote } from '../format.mjs'
@@ -22,7 +22,7 @@ import { boundedInt } from '../limits.mjs'
 import { requireApprovedPlan } from '../plans.mjs'
 import { ToolError } from '../roots.mjs'
 import { classicalKey, contentKey, decryptContent, sha256Hex } from '../vault/content.mjs'
-import { canReadContents, displayName, pathNames } from '../vault/session.mjs'
+import { canReadContents, displayName, pathNames, requireOwnFolderKey } from '../vault/session.mjs'
 
 export const VAULT_LIMITS = Object.freeze({
   listLimit: 5_000,
@@ -427,7 +427,7 @@ async function resealFor(view, it, destId, name) {
   if (it.kind === 'folder') {
     const fk = view.folderKeys.get(it.item.id)
     if (!fk) throw new ToolError('key_unavailable', 'This folder’s key cannot be opened by this connection.')
-    const w = await wrapChainKey(destKey, fk)
+    const w = await wrapFolderKey({ parentKey: destKey, folderId: it.item.id, folderKey: fk })
     return { kind: 'folder', id: it.item.id, name: sealed, fkWrapped: w.wrapped, fkIv: w.iv }
   }
   const csk = await classicalKey(it.item, view)
@@ -462,6 +462,7 @@ export async function vaultRename(ctx, args) {
       'This item sits directly at the top of the connection; its name is sealed under a key the connection does not hold. Move it into a folder first.',
     )
   }
+  requireOwnFolderKey(view, parent)
   const plan = { op: 'rename', item: identity(it), from: it.item.path, to_name: newName }
   if (!args.confirm) {
     return vaultResult(`Would rename ${it.item.path} to ${quote(newName)}. Call again with confirm: true and this plan_token.`, {
@@ -495,6 +496,8 @@ export async function vaultMove(ctx, args) {
   if (it.kind === 'folder' && (dest.id === it.item.id || dest.path.startsWith(`${it.item.path}/`))) {
     throw new ToolError('invalid_destination', 'A folder cannot be moved into itself.')
   }
+  requireOwnFolderKey(view, dest.id)
+  if (it.kind === 'folder') requireOwnFolderKey(view, it.item.id)
   const contents = contentsOf(view, it)
   const plan = { op: 'move', item: identity(it), contents, from: it.item.path, to: dest.path, dest: dest.id }
   if (!args.confirm) {
@@ -527,6 +530,7 @@ export async function vaultCreateFolder(ctx, args) {
   const parent = requireFolder(view, args.parent_folder_id, 'parent_folder_id')
   const name = validName(args.name)
   if (parent.inTrash) throw new ToolError('invalid_destination', 'Folders cannot be created in the Bin.')
+  requireOwnFolderKey(view, parent.id)
   const plan = { op: 'create_folder', parent: parent.id, parent_updated: parent.updatedAt, path: `${parent.path}/${name}` }
   if (!args.confirm) {
     return vaultResult(`Would create ${quote(plan.path)}. Call again with confirm: true and this plan_token.`, {
@@ -545,7 +549,7 @@ export async function vaultCreateFolder(ctx, args) {
   if (!parentKey) throw new ToolError('key_unavailable', 'The parent folder cannot be opened by this connection.')
   const id = randomUUID()
   const fk = new Uint8Array(randomBytes(32))
-  const w = await wrapChainKey(parentKey, fk)
+  const w = await wrapFolderKey({ parentKey, folderId: id, folderKey: fk })
   const sealed = JSON.stringify(await encryptNameV6({ name, folderKey: parentKey, rowId: id }))
   const r = await ctx.vault.api.createFolder({ id, parentId: parent.id, name: sealed, fkWrapped: w.wrapped, fkIv: w.iv }, ctx.signal)
   return vaultResult(`Created ${quote(plan.path)}.`, { created: id, path: plan.path, audit_id: r.auditId })
@@ -572,6 +576,7 @@ export async function vaultTrash(ctx, args) {
     assertMovable(view, it)
     requireReadableName(it)
     if (it.item.inTrash) throw new ToolError('already_trashed', `${quote(it.item.path)} is already in the Bin.`)
+    if (it.kind === 'folder') requireOwnFolderKey(view, it.item.id)
   }
   const contents = items.map((it) => contentsOf(view, it))
   const plan = { op: 'trash', items: items.map(identity), contents, paths: items.map((i) => i.item.path) }

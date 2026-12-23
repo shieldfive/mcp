@@ -29,7 +29,7 @@ import { requireApprovedPlan } from '../plans.mjs'
 import { ToolError } from '../roots.mjs'
 import { decryptContent } from '../vault/content.mjs'
 import { newRowBoundId } from '../vault/rowBinding.mjs'
-import { displayName, pathNames } from '../vault/session.mjs'
+import { displayName, pathNames, requireOwnFolderKey } from '../vault/session.mjs'
 import {
   encryptForVault,
   MAX_UPLOAD_BYTES,
@@ -113,6 +113,7 @@ export function destinationFolder(view, folderId) {
       'This connection cannot open that folder, so it cannot put a file in it.',
     )
   }
+  requireOwnFolderKey(view, folder.id)
   return { folder, folderKey }
 }
 

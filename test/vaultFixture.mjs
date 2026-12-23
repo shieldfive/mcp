@@ -126,14 +126,14 @@ export async function buildVault({ scopes = ['read', 'organize'], whole = false 
   for (const r of roots) {
     await wrap('folder', r, folders.get(r).fk)
     const f = folders.get(r)
-    await wrap('name', r, await deriveNameKeyForEnvelope({ envelope: JSON.parse(f.name), parentKey: rootKey, rowId: r }))
+    await wrap('name', r, await deriveNameKeyForEnvelope({ envelope: JSON.parse(f.name), parentKey: rootKey, rowId: r, allowLegacy: true }))
   }
   if (scopes.includes('organize')) await wrap('folder', ids.trash, folders.get(ids.trash).fk)
   if (whole) {
     const rf = files.get(ids.rootFile)
     await wrap('file', ids.rootFile, rf.csk)
     await wrap('file_pq', ids.rootFile, rf.combinedKey)
-    await wrap('name', ids.rootFile, await deriveNameKeyForEnvelope({ envelope: JSON.parse(rf.name), parentKey: rootKey, rowId: ids.rootFile }))
+    await wrap('name', ids.rootFile, await deriveNameKeyForEnvelope({ envelope: JSON.parse(rf.name), parentKey: rootKey, rowId: ids.rootFile, allowLegacy: true }))
   }
 
   const state = {

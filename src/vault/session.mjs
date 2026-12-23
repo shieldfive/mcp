@@ -13,6 +13,7 @@
 
 import {
   deriveGrantWrapKey,
+  readFolderKeyBinding,
   unwrapChainKey,
   unwrapKeyForGrant,
 } from '@shieldfive/crypto/vault'
@@ -89,6 +90,7 @@ export function createVaultSession({ credential, api, names }) {
 
     // Folder keys: the grant's wraps for its roots, then the chain downwards.
     const folderKeys = new Map(wraps.folder)
+    const refusedFolders = new Set()
     let grew = true
     while (grew) {
       grew = false
@@ -97,7 +99,12 @@ export function createVaultSession({ credential, api, names }) {
         const parentKey = folderKeys.get(f.parentId)
         if (!parentKey) continue
         try {
-          folderKeys.set(f.id, await unwrapChainKey(parentKey, { wrapped: f.fkWrapped, iv: f.fkIv }))
+          const folderKey = await unwrapChainKey(parentKey, { wrapped: f.fkWrapped, iv: f.fkIv })
+          const binding = await readFolderKeyBinding({ parentKey, folderId: f.id, folderKey, iv: f.fkIv })
+          // A key sealed for another folder still reads what is there, but
+          // nothing new goes under it, or under anything below it.
+          if (binding === 'misplaced' || refusedFolders.has(f.parentId)) refusedFolders.add(f.id)
+          folderKeys.set(f.id, folderKey)
           grew = true
         } catch {
           // Unopenable branch; its contents are reported as unreadable.
@@ -171,10 +178,20 @@ export function createVaultSession({ credential, api, names }) {
       })
     })
 
-    return { grant, folders, files, folderKeys, wraps }
+    return { grant, folders, files, folderKeys, refusedFolders, wraps }
   }
 
   return { load, grantWrapKey }
+}
+
+/** Before writing into a folder or re-sealing its key: is the key its own? */
+export function requireOwnFolderKey(view, folderId) {
+  if (!view.refusedFolders.has(folderId)) return
+  throw new ToolError(
+    'folder_key_mismatch',
+    'This folder’s key does not match the folder, so nothing can be added to it, renamed in it or moved with it. ' +
+      'Nothing was changed. Its files can still be read. Ask the vault owner to contact ShieldFive support.',
+  )
 }
 
 /** Whether this grant may open file contents at all ("read" permission). */
