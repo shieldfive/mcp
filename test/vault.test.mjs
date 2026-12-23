@@ -18,6 +18,7 @@ import { after, beforeEach, describe, it } from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { readFolderKeyBinding, unwrapChainKey, wrapFolderKey } from '@shieldfive/crypto/vault'
 
 import { createLocalFileGateway } from '../src/localSource.mjs'
 import { createPlanStore } from '../src/plans.mjs'
@@ -252,6 +253,82 @@ describe('vault tools', () => {
     for (const q of vault.state.requests) {
       const wire = JSON.stringify({ path: q.path, body: q.body })
       assert.ok(!wire.includes(secret) && !wire.includes(token))
+    }
+  })
+})
+
+describe('a folder key that belongs to another folder', () => {
+  const everything = { scopes: ['read', 'organize', 'write'], tree: { 'local.txt': 'local' } }
+
+  /** Seal the two sub-folders' keys as current apps do, then exchange the seals. */
+  async function exchangeSeals() {
+    const { folders, ids } = vault
+    const parentKey = folders.get(ids.docs).fk
+    const [tax, photos] = await Promise.all(
+      [ids.tax, ids.photos].map((folderId) => wrapFolderKey({ parentKey, folderId, folderKey: folders.get(folderId).fk })),
+    )
+    Object.assign(folders.get(ids.tax), { fkWrapped: photos.wrapped, fkIv: photos.iv })
+    Object.assign(folders.get(ids.photos), { fkWrapped: tax.wrapped, fkIv: tax.iv })
+    // The files moved with the keys, so everything still opens.
+    for (const f of vault.files.values()) {
+      if (f.folderId === ids.tax) f.folderId = ids.photos
+      else if (f.folderId === ids.photos) f.folderId = ids.tax
+    }
+  }
+
+  it('still reads, and refuses every change that would use the key', async () => {
+    await connect(everything)
+    await exchangeSeals()
+    const { ids } = vault
+    const read = await call('vault_read_file', { file_id: ids.notes })
+    assert.equal(read.error, null, read.error)
+    for (const [tool, args] of [
+      ['vault_upload', { path: tree.path('local.txt'), destination_folder_id: ids.tax }],
+      ['vault_move_in', { paths: [tree.path('local.txt')], destination_folder_id: ids.tax }],
+      ['vault_create_folder', { parent_folder_id: ids.tax, name: 'New' }],
+      ['vault_rename', { item_id: ids.photoA, new_name: 'other.jpg' }],
+      ['vault_move', { item_id: ids.notes, destination_folder_id: ids.tax }],
+      ['vault_move', { item_id: ids.tax, destination_folder_id: ids.photos }],
+      ['vault_trash', { item_ids: [ids.tax] }],
+    ]) {
+      const r = await call(tool, args)
+      assert.match(r.error ?? 'accepted', /key does not match the folder/, tool)
+    }
+    assert.deepEqual(vault.state.audit.map((a) => a.action), ['download'])
+    // A file can still be moved out, to a folder whose key is its own.
+    assert.equal((await confirmed('vault_move', { item_id: ids.notes, destination_folder_id: ids.docs })).error, null)
+  })
+
+  it('refuses the folders below it too', async () => {
+    await connect(everything)
+    const made = await confirmed('vault_create_folder', { parent_folder_id: vault.ids.photos, name: 'Below' })
+    await exchangeSeals()
+    vault.folders.get(made.data.created).parentId = vault.ids.tax
+    const r = await call('vault_create_folder', { parent_folder_id: made.data.created, name: 'New' })
+    assert.match(r.error ?? 'accepted', /key does not match the folder/)
+  })
+
+  it('never refuses real folders: old seals, a seal shared by two siblings, and folders it made or moved', async () => {
+    await connect(everything)
+    const { folders, ids } = vault
+    const parentKey = folders.get(ids.docs).fk
+    // Some older accounts hold siblings with one and the same sealed key.
+    const { fkWrapped, fkIv, fk } = folders.get(ids.photos)
+    const twin = await confirmed('vault_create_folder', { parent_folder_id: ids.docs, name: 'Twin' })
+    Object.assign(folders.get(twin.data.created), { fkWrapped, fkIv, fk })
+    for (const parent of [ids.tax, ids.photos, twin.data.created]) {
+      const made = await confirmed('vault_create_folder', { parent_folder_id: parent, name: 'Inside' })
+      assert.equal(made.error, null, made.error)
+    }
+    const moved = await confirmed('vault_move', { item_id: twin.data.created, destination_folder_id: ids.tax })
+    assert.equal(moved.error, null, moved.error)
+    assert.equal((await confirmed('vault_create_folder', { parent_folder_id: twin.data.created, name: 'After' })).error, null)
+    // Both the folder it made and the one it moved now name their folder.
+    const made = await confirmed('vault_create_folder', { parent_folder_id: ids.docs, name: 'Made' })
+    for (const [folderId, under] of [[made.data.created, parentKey], [twin.data.created, folders.get(ids.tax).fk]]) {
+      const row = folders.get(folderId)
+      const folderKey = await unwrapChainKey(under, { wrapped: row.fkWrapped, iv: row.fkIv })
+      assert.equal(await readFolderKeyBinding({ parentKey: under, folderId, folderKey, iv: row.fkIv }), 'bound')
     }
   })
 })
