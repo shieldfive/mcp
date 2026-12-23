@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-23
+
+### Fixed
+
+- The folders you choose for a connection show their names again. Connections
+  made since 15 December showed "[name unavailable]" for them, and with
+  whole-vault access for everything at the top level. A name made for another
+  folder is still hidden. No new connection is needed.
+
 ## 0.8.1 - 2026-12-23
 
 ### Security
