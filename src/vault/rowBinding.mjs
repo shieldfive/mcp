@@ -7,8 +7,9 @@
 // The content-key wraps carry no row AAD, so the reader must compare.
 //
 // Names: rows with a UUIDv7 id were created with a v6 (row-bound) name from
-// the first insert; any other envelope on such a row was copied from another
-// row. Rows with older (v4) ids keep accepting v4 names.
+// the first insert. The names the owner hands to a connection are v7, which is
+// bound to the row the same way. Any other envelope on such a row was copied
+// from another row. Rows with older (v4) ids keep accepting v4 names.
 
 import { webcrypto } from 'node:crypto'
 
@@ -56,7 +57,7 @@ export function headerMatchesRow(ciphertext, rowId) {
   return diff === 0
 }
 
-/** A row-bound row takes only a v6 name envelope. */
+/** A row-bound row takes only a name envelope that is bound to its row. */
 export function nameFitsRow(envelope, rowId) {
-  return !isRowBoundId(rowId) || envelope?.v === 6
+  return !isRowBoundId(rowId) || envelope?.v === 6 || envelope?.v === 7
 }

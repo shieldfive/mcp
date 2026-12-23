@@ -19,7 +19,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { parseHeader } from '@shieldfive/crypto'
-import { deriveNameKey } from '@shieldfive/crypto/vault'
+import { deriveNameKey, encryptNameV7 } from '@shieldfive/crypto/vault'
 
 import { createLocalFileGateway } from '../src/localSource.mjs'
 import { createPlanStore } from '../src/plans.mjs'
@@ -130,6 +130,31 @@ describe('name row binding', () => {
     const paths = data.files.map((f) => f.path)
     assert.ok(!paths.some((p) => p.includes('termination-letter')), paths.join('\n'))
     assert.ok(paths.includes('/Documents/Tax 2025/old-name.pdf'), paths.join('\n'))
+  })
+})
+
+describe('the names the owner hands to a connection', () => {
+  const folderPaths = async (vault) => {
+    const { data } = await (await connect(vault))('vault_list_files')
+    return data.folders.map((f) => f.path)
+  }
+
+  it('shows the chosen folders as the web app seals them today', async () => {
+    assert.ok((await folderPaths(await buildVault({ current: true }))).includes('/Documents/Tax 2025'))
+    const whole = await folderPaths(await buildVault({ current: true, whole: true }))
+    for (const path of ['/Documents', '/Private']) assert.ok(whole.includes(path), whole.join('\n'))
+    assert.ok(!whole.some((path) => path.includes('unavailable')), whole.join('\n'))
+  })
+
+  it('hides such a name when it was made for another folder', async () => {
+    const vault = await buildVault({ current: true, whole: true })
+    const { docs, private: other } = vault.ids
+    vault.folders.get(docs).name = JSON.stringify(
+      await encryptNameV7({ name: 'Copied', folderKey: vault.rootKey, rowId: other }),
+    )
+    const paths = await folderPaths(vault)
+    assert.ok(!paths.some((path) => path.includes('Copied')), paths.join('\n'))
+    assert.ok(paths.includes('/Private'))
   })
 })
 

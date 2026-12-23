@@ -11,8 +11,8 @@ import { nameFitsRow } from './rowBinding.mjs'
 parentPort.on('message', async ({ id, raw, key, rowId, direct }) => {
   try {
     const envelope = parseNameEnvelope(raw)
-    // A row-bound (UUIDv7) row only ever gets a v6 name; anything else there
-    // was copied from another row.
+    // A row-bound (UUIDv7) row only takes a name bound to it (v6 or v7);
+    // anything else there was copied from another row.
     if (!envelope || !nameFitsRow(envelope, rowId)) {
       parentPort.postMessage({ id, ok: false })
       return

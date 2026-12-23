@@ -13,11 +13,14 @@ import {
   deriveGrantWrapKey,
   deriveNameKeyForEnvelope,
   encryptNameV6,
+  encryptNameV7,
   formatConnectionString,
   grantBearerToken,
   wrapChainKey,
   wrapKeyForGrant,
 } from '@shieldfive/crypto/vault'
+
+import { newRowBoundId } from '../src/vault/rowBinding.mjs'
 
 const key = () => new Uint8Array(randomBytes(32))
 const b64 = (b) => Buffer.from(b).toString('base64')
@@ -40,7 +43,9 @@ async function encryptV0(plaintext, contentKey, prefix, chunkSize) {
   return Buffer.concat(parts)
 }
 
-export async function buildVault({ scopes = ['read', 'organize'], whole = false } = {}) {
+// `current`: folders as the web app has made them since December 2026: a UUIDv7
+// id, and a v7 name for what the connection was given directly.
+export async function buildVault({ scopes = ['read', 'organize'], whole = false, current = false } = {}) {
   const rootKey = key()
   const mlKem = generateMlKemKeypair()
   const folders = new Map()
@@ -48,7 +53,7 @@ export async function buildVault({ scopes = ['read', 'organize'], whole = false 
   const blobs = new Map()
 
   async function folder(name, parentId, extra = {}) {
-    const id = randomUUID()
+    const id = current ? newRowBoundId() : randomUUID()
     const fk = key()
     const parentKey = parentId ? folders.get(parentId).fk : rootKey
     const w = await wrapChainKey(parentKey, fk)
@@ -126,6 +131,7 @@ export async function buildVault({ scopes = ['read', 'organize'], whole = false 
   for (const r of roots) {
     await wrap('folder', r, folders.get(r).fk)
     const f = folders.get(r)
+    if (current) f.name = JSON.stringify(await encryptNameV7({ name: f.plainName, folderKey: rootKey, rowId: r }))
     await wrap('name', r, await deriveNameKeyForEnvelope({ envelope: JSON.parse(f.name), parentKey: rootKey, rowId: r, allowLegacy: true }))
   }
   if (scopes.includes('organize')) await wrap('folder', ids.trash, folders.get(ids.trash).fk)
