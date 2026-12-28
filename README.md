@@ -1,5 +1,7 @@
 # @shieldfive/mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-shieldfive-mcp-cca637eb/badge.svg)](https://www.tensorblock.co/mcp/servers/github-shieldfive-mcp-cca637eb)
+
 A [Model Context Protocol](https://modelcontextprotocol.io) server that lets
 Claude, ChatGPT, Cursor or a local model work with two things:
 
